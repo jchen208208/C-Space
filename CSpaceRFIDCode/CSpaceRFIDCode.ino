@@ -15,16 +15,21 @@
 //  Libraries (Library Manager): U8g2, MFRC522 (by GithubCommunity),
 //  LiquidCrystal, Arduino_RouterBridge (for Monitor output on UNO Q).
 //
-//  How it works:
+//  How it works (two-tap flow, one set per tap-pair):
 //    1. "Scan your card" – tap an RFID card/tag. The patient's plan is loaded
-//       from the website. Unknown cards show their UID. Press B1 on the scan
-//       screen to start as a guest (not saved).
-//    2. One step per set. Strength: turn the knob to the reps done. Cardio:
-//       turn the knob to the minutes done. Mobility: marked done; turn the
-//       knob to switch to skipped. B1 = next step, B2 = previous step.
-//    3. Review screens, then Confirm (B1 = save, B2 = back).
-//    4. "Saving..." until the website confirms. Then "Saved", or "Save failed"
-//       with B1 = retry, B2 = discard. Scan a card or press B1 to start again.
+//       from the website and the station shows the NEXT set to do (preview):
+//       exercise name and target reps/minutes. No input yet.
+//         - Press B1 (OK) (or wait 30 s) to go back to idle, then go do the set.
+//    2. Come back and tap the SAME card again (within 10 minutes). Now the
+//       station lets you enter what you did for that one set. Strength: turn
+//       the knob to the reps done. Cardio: minutes. Mobility: done/skipped.
+//         - Press B1 to save that set. If you do nothing for 30 s it idles
+//           without saving.
+//    3. "Saving..." until the website confirms. Then "Saved", or "Save failed"
+//       with B1 = retry, B2 = discard. Tap again (twice) for the next set.
+//
+//    A card tapped more than 10 minutes after its preview starts a fresh
+//    preview. Press B1 on the scan screen to start as a guest (not saved).
 // =====================================================================
 
 #include <Arduino.h>
@@ -66,6 +71,9 @@ const int MAX_REPS = 30;        // knob range for strength: 0..MAX_REPS reps ove
 const int MAX_MINUTES = 40;     // knob range for cardio: 0..MAX_MINUTES minutes
 const unsigned long PLAN_WAIT_MS = 4000;   // how long to wait for the server before falling back
 const unsigned long SAVE_WAIT_MS = 8000;   // how long to wait for the server to confirm a save
+const unsigned long PREVIEW_IDLE_MS = 30000;   // preview screen: idle out after 30 s with no press
+const unsigned long INPUT_IDLE_MS   = 30000;   // input screen: idle out after 30 s with no press
+const unsigned long PAIR_WINDOW_MS  = 600000UL; // a 2nd tap of the same card within 10 min = input tap
 
 // ---------- Offline fallback users ----------
 // Only used if the server can't be reached. Cards normally live in the website.
@@ -99,6 +107,12 @@ int pendingUser = -1;           // offline fallback match for the card being loa
 bool noPlan = false;            // card is registered but the patient has no exercises yet
 bool fromServer = false;        // plan came from the website, so the workout can be saved
 
+// Two-tap flow. Each tap-pair handles ONE set: the next one due (idx into the arrays).
+// loadPlan fills the arrays with the plan; the station then works on step `idx` only.
+bool inputTap = false;          // this tap is the 2nd of a pair (enter reps) vs the 1st (preview)
+char pairUid[22] = "";          // UID whose preview is "open" (waiting for the input tap)
+unsigned long pairSince = 0;    // millis() when that preview started (10-min window)
+
 enum SaveResult { SAVE_OK, SAVE_GUEST, SAVE_OFFLINE };
 SaveResult saveResult = SAVE_OK;
 char saveError[22] = "";        // reason shown on "Save failed"
@@ -122,13 +136,15 @@ bool pressed(Btn &b) {
 }
 
 // ---------- State ----------
-enum State { S_SCAN, S_LOADING, S_UNKNOWN, S_EXERCISE, S_REVIEW, S_CONFIRM, S_SAVING, S_SAVE_FAILED, S_DONE };
+enum State { S_SCAN, S_LOADING, S_UNKNOWN, S_PREVIEW, S_INPUT, S_SAVING, S_SAVE_FAILED, S_DONE };
 State state = S_SCAN;
-int idx = 0;
+int idx = 0;                    // the one step (set) this tap-pair is working on
 bool dirty = true;
 unsigned long unknownSince = 0;
 unsigned long loadingSince = 0;
 unsigned long savingSince = 0;
+unsigned long previewSince = 0;
+unsigned long inputSince = 0;
 const unsigned long UNKNOWN_SHOW_MS = 4000;
 
 // ---------- Small helpers ----------
@@ -169,47 +185,117 @@ int potBase = 0;
 bool potLive = false;
 unsigned long lastPotRead = 0;
 
+// Pot auto-calibration.
+// The pot often doesn't swing the pin across the full 0..1023 ADC range (e.g. it's powered
+// from 3.3V, or it's a cheaper pot), so the top of the dial would read the ceiling early and
+// the value would stick at the max before the knob is fully turned. Instead of assuming a
+// fixed 0..1023, we learn the pot's real end-to-end range and spread the reps across THAT.
+// potLo/potHi start as a narrow guess and widen to the true endpoints as the knob is turned.
+const int POT_MARGIN = 15;      // ignore a sliver at each physical end (dead zone / noise)
+const int POT_MIN_SPAN = 200;   // never map across less than this, so early readings aren't jumpy
+int potLo = 400;                // seeded mid-ish; shrinks down as a low reading is seen
+int potHi = 600;                // seeded mid-ish; grows up as a high reading is seen
+
 int readPot() {
   long sum = 0;
   for (int i = 0; i < 8; i++) sum += analogRead(PIN_POT);
   return (int)(sum / 8);
 }
 
-// Raw reading -> 0..maxV, with hysteresis so the number doesn't flicker
+// Widen the learned range to include this reading (minus a small end margin).
+void calibratePot(int raw) {
+  if (raw - POT_MARGIN < potLo) potLo = raw - POT_MARGIN;
+  if (raw + POT_MARGIN > potHi) potHi = raw + POT_MARGIN;
+}
+
+// Raw reading -> 0..maxV, spread across the pot's learned travel, with hysteresis so the
+// number doesn't flicker between neighbours.
 int potToValue(int raw, int current, int maxV) {
-  const float step = (float)(ADC_MAX + 1) / (maxV + 1);
+  calibratePot(raw);
+  int lo = potLo, hi = potHi;
+  if (hi - lo < POT_MIN_SPAN) hi = lo + POT_MIN_SPAN;   // guard against a tiny early span
+  // Position along the learned range, 0..1
+  float frac = (float)(raw - lo) / (float)(hi - lo);
+  if (frac < 0) frac = 0;
+  if (frac > 1) frac = 1;
+  const float step = 1.0f / (maxV + 1);                // each value owns this slice of the range
   float centre = (current + 0.5f) * step;
-  if (fabs(raw - centre) < step * 0.65f) return current;   // stay put
-  return clampInt((int)(raw / step), 0, maxV);
+  if (fabs(frac - centre) < step * 0.65f) return current;   // stay put (hysteresis)
+  int v = (int)(frac / step);
+  return clampInt(v, 0, maxV);
 }
 
 void armPot() {
   potBase = readPot();
+  calibratePot(potBase);   // fold the resting position into the learned range
   potLive = false;
 }
 
-// ---------- Session control ----------
-// The built-in 4 exercises (guests / offline fallback). These are never saved.
-void loadDefaults(const int* targets) {
-  numSteps = DEFAULT_EX;
-  for (int i = 0; i < numSteps; i++) {
-    strncpy(exName[i], defaultName[i], 16); exName[i][16] = '\0';
-    exKind[i] = 's';
-    dosageId[i] = 0;
-    setNo[i] = 1; setIdx[i] = 1; setsOf[i] = 1;
-    target[i] = clampInt(targets[i], 0, MAX_REPS);
-    actual[i] = 0;
+// One-time calibration at boot: ask the user to turn the knob fully both ways so we capture
+// its true min and max reading. The rep count is then spread evenly across that real travel.
+// Called from setup() (so it may use the LCD, which is already started).
+void calibratePotStartup() {
+  lcd.clear();
+  lcd.print("Turn knob fully");
+  lcd.setCursor(0, 1);
+  lcd.print("both ways...");
+  Monitor.println("Calibrating pot: turn the knob fully both ways.");
+
+  int lo = ADC_MAX, hi = 0;
+  unsigned long start = millis();
+  while (millis() - start < 4000) {        // sample for 4 seconds
+    int raw = readPot();
+    if (raw < lo) lo = raw;
+    if (raw > hi) hi = raw;
+    delay(5);
   }
+
+  if (hi - lo >= POT_MIN_SPAN) {           // got a real sweep: use it
+    potLo = lo + POT_MARGIN;
+    potHi = hi - POT_MARGIN;
+    if (potHi - potLo < POT_MIN_SPAN) { potLo = lo; potHi = hi; }  // sweep was modest; keep raw ends
+  } else {                                 // barely moved: fall back to a sensible default range
+    potLo = 10;
+    potHi = ADC_MAX - 10;
+  }
+  Monitor.print("Pot range learned: ");
+  Monitor.print(potLo); Monitor.print(" .. "); Monitor.println(potHi);
+}
+
+// ---------- Session control ----------
+// The built-in exercises (guests / offline fallback). These are never saved.
+// In the two-tap flow one tap-pair handles a single set, so we load just the
+// first default exercise as step 0.
+void loadDefaults(const int* targets) {
+  numSteps = 1;
+  strncpy(exName[0], defaultName[0], 16); exName[0][16] = '\0';
+  exKind[0] = 's';
+  dosageId[0] = 0;
+  setNo[0] = 1; setIdx[0] = 1; setsOf[0] = 1;
+  target[0] = clampInt(targets[0], 0, MAX_REPS);
+  actual[0] = 0;
   fromServer = false;
 }
 
-void startSession(const char* name, const int* targets) {
+// Start the input screen for the one set we're working on (step `idx`).
+void startInput() {
+  state = S_INPUT;
+  inputSince = millis();
+  armPot();
+}
+
+// Guest / offline-fallback session. `input` = this is the 2nd tap of the pair.
+void startSession(const char* name, const int* targets, bool input) {
   strncpy(userName, name, sizeof(userName) - 1);
   userName[sizeof(userName) - 1] = '\0';
   loadDefaults(targets);
   idx = 0;
-  state = S_EXERCISE;
-  armPot();
+  if (input) {
+    startInput();
+  } else {
+    state = S_PREVIEW; previewSince = millis();
+  }
+  dirty = true;
   Monitor.print("Session started for ");
   Monitor.println(name);
 }
@@ -249,26 +335,30 @@ String loadPlan(String msg) {
     if (ex.length() == 0 || id <= 0 || (kind != 's' && kind != 'c' && kind != 'm')) continue;
     if (first < 1) first = 1;
     if (sets < 1) sets = 1;
-    for (int s = 0; s < sets && n < MAX_STEPS; s++) {
-      strncpy(exName[n], ex.c_str(), 16); exName[n][16] = '\0';
-      exKind[n] = kind;
-      dosageId[n] = id;
-      setNo[n] = first + s;
-      setIdx[n] = s + 1;
-      setsOf[n] = sets;
-      target[n] = clampInt(tgt, 0, maxForKind(kind));
-      actual[n] = (kind == 'm') ? 1 : 0;           // mobility starts as "done"
-      n++;
-    }
+    // Two-tap flow: one tap-pair = one set. Keep only the next due set, which is
+    // the first set of the first exercise the server sent (its next_set onwards).
+    strncpy(exName[0], ex.c_str(), 16); exName[0][16] = '\0';
+    exKind[0] = kind;
+    dosageId[0] = id;
+    setNo[0] = first;             // the exact set number the server wants logged next
+    setIdx[0] = first;            // shown as "Set first/sets"
+    setsOf[0] = sets;
+    target[0] = clampInt(tgt, 0, maxForKind(kind));
+    actual[0] = (kind == 'm') ? 1 : 0;             // mobility starts as "done"
+    n = 1;
+    break;                        // only the first exercise/set matters for this tap-pair
   }
   if (n == 0) { state = S_UNKNOWN; unknownSince = millis(); dirty = true; return "empty"; }
   strncpy(userName, name.c_str(), sizeof(userName) - 1);
   userName[sizeof(userName) - 1] = '\0';
-  numSteps = n;
+  numSteps = 1;
   fromServer = true;
   idx = 0;
-  state = S_EXERCISE;
-  armPot();
+  if (inputTap) {
+    startInput();                 // 2nd tap of the pair: go straight to entering reps
+  } else {
+    state = S_PREVIEW; previewSince = millis();   // 1st tap: show the set, no input yet
+  }
   dirty = true;
   return "ok";
 }
@@ -305,67 +395,27 @@ String saveDone(String msg) {
   return "ok";
 }
 
-void finishWorkout() {
-  printSummary();
-  if (fromServer) { sendSave(); return; }
-  // Guest or offline-fallback session: not tied to a plan on the website, so not saved
-  saveResult = lastUid[0] ? SAVE_OFFLINE : SAVE_GUEST;
-  state = S_DONE;
-  Monitor.println("Not saved (guest / offline session).");
-}
-
 void goToScan() {
   state = S_SCAN;
   idx = 0;
   initReader();               // re-init reader (helps if it got stuck)
 }
 
-// ---------- Navigation ----------
-void goNext() {
-  switch (state) {
-    case S_EXERCISE:
-      if (idx < numSteps - 1) {
-        idx++;
-        if (exKind[idx] != 'm' && actual[idx] == 0 && exKind[idx] == exKind[idx - 1]) {
-          // New step of the same kind: carry over the previous number and keep the knob
-          // live, so the value doesn't drop to 0 when you press next.
-          actual[idx] = actual[idx - 1];
-          potBase = readPot();
-          potLive = true;
-        } else {
-          armPot();            // protect the value until the knob is turned
-        }
-        return;
-      }
-      state = S_REVIEW; idx = 0;
-      break;
-    case S_REVIEW:
-      if (idx < numSteps - 1) idx++;
-      else state = S_CONFIRM;
-      break;
-    case S_CONFIRM:
-      finishWorkout();
-      break;
-    default: break;
-  }
+// Finish the preview: the patient has seen the set, go back to idle so they can do it.
+// The open "pair" (pairUid / pairSince) is kept, so the next tap of this card enters input.
+void endPreview() {
+  Monitor.println("Preview done - back to idle. Tap again to log this set.");
+  goToScan();
 }
 
-void goPrev() {
-  switch (state) {
-    case S_EXERCISE:
-      if (idx > 0) idx--;
-      break;
-    case S_REVIEW:
-      if (idx > 0) idx--;
-      else { state = S_EXERCISE; idx = numSteps - 1; }
-      break;
-    case S_CONFIRM:
-      state = S_REVIEW;
-      idx = numSteps - 1;
-      break;
-    default: break;
-  }
-  if (state == S_EXERCISE) armPot();
+// Save the one set the input screen is showing (B1 on S_INPUT).
+void confirmInput() {
+  printSummary();
+  if (fromServer) { sendSave(); return; }
+  // Guest or offline-fallback session: not tied to a plan on the website, so not saved
+  saveResult = lastUid[0] ? SAVE_OFFLINE : SAVE_GUEST;
+  state = S_DONE;
+  Monitor.println("Not saved (guest / offline session).");
 }
 
 // ---------- RFID ----------
@@ -413,6 +463,22 @@ bool checkCard() {
   Monitor.print("Card UID: ");
   Monitor.println(lastUid);
 
+  // Decide which tap this is: the 2nd tap of a pair (enter reps) if the SAME card was
+  // previewed within the last 10 minutes; otherwise it's a 1st tap (preview).
+  unsigned long now = millis();
+  inputTap = (pairUid[0] != '\0'
+              && strcmp(pairUid, lastUid) == 0
+              && now - pairSince <= PAIR_WINDOW_MS);
+  if (inputTap) {
+    Monitor.println("Second tap within window - input mode.");
+  } else {
+    // Start a fresh pair: remember this card so the next tap enters input.
+    strncpy(pairUid, lastUid, sizeof(pairUid) - 1);
+    pairUid[sizeof(pairUid) - 1] = '\0';
+    pairSince = now;
+    Monitor.println("First tap - preview mode.");
+  }
+
   // Ask the Linux side to fetch this patient's plan from the server; it answers by calling
   // load_plan. If nothing arrives in PLAN_WAIT_MS, loop() falls back to USERS[].
   pendingUser = findUser(rfid.uid);
@@ -455,21 +521,18 @@ void lcdStepLine(int i) {
   }
 }
 
-// Second LCD line on the review screens
-void lcdReviewLine(int i) {
+// Second LCD line on the preview screen: shows the prescribed target for this set
+void lcdPreviewLine(int i) {
   if (exKind[i] == 's') {
     lcdSet(i);
     lcd.print(" ");
-    lcd.print(actual[i]);
-    lcd.print(" of ");
     lcd.print(target[i]);
+    lcd.print(" reps");
   } else if (exKind[i] == 'c') {
-    lcd.print(actual[i]);
-    lcd.print(" of ");
     lcd.print(target[i]);
-    lcd.print(" min");
+    lcd.print(" min cardio");
   } else {
-    lcd.print(actual[i] ? "Done" : "Skipped");
+    lcd.print("Mobility: do it");
   }
 }
 
@@ -490,20 +553,15 @@ void drawLCD() {
       lcd.setCursor(0, 1);
       lcd.print(noPlan ? userName : lastUid);
       break;
-    case S_EXERCISE:
+    case S_PREVIEW:
+      lcd.print(exName[idx]);
+      lcd.setCursor(0, 1);
+      lcdPreviewLine(idx);
+      break;
+    case S_INPUT:
       lcd.print(exName[idx]);
       lcd.setCursor(0, 1);
       lcdStepLine(idx);
-      break;
-    case S_REVIEW:
-      lcd.print(exName[idx]);
-      lcd.setCursor(0, 1);
-      lcdReviewLine(idx);
-      break;
-    case S_CONFIRM:
-      lcd.print("Confirm entries?");
-      lcd.setCursor(0, 1);
-      lcd.print("B1=OK  B2=Back");
       break;
     case S_SAVING:
       lcd.print("Saving...");
@@ -556,12 +614,26 @@ void drawOLED1() {
         oled1.drawStr(0, 36, "Not registered.");
         oled1.drawStr(0, 48, "UID on main screen");
         break;
-      case S_EXERCISE:
-      case S_REVIEW:
+      case S_PREVIEW:
+        oled1.drawStr(0, 14, "NEXT SET");
+        if (exKind[idx] == 'm') {
+          oled1.setFont(u8g2_font_6x10_tr);
+          oled1.drawStr(0, 34, "Mobility - do it,");
+          oled1.drawStr(0, 46, "then tap again");
+          oled1.drawStr(0, 58, "to log it.");
+        } else {
+          oled1.setFont(u8g2_font_6x10_tr);
+          oled1.drawStr(0, 30, exKind[idx] == 'c' ? "Target minutes:" : "Target reps:");
+          oled1.setFont(u8g2_font_logisoso32_tn);
+          oled1.setCursor(0, 64);
+          oled1.print(target[idx]);
+        }
+        break;
+      case S_INPUT:
         if (exKind[idx] == 'm') {
           oled1.drawStr(0, 14, "MOBILITY");
           oled1.setFont(u8g2_font_6x10_tr);
-          oled1.drawStr(0, 36, "Do it, then B1.");
+          oled1.drawStr(0, 36, "B1 = done.");
           oled1.drawStr(0, 48, "Turn knob = skip");
         } else {
           oled1.drawStr(0, 14, exKind[idx] == 'c' ? "TARGET MINUTES" : "TARGET REPS");
@@ -569,12 +641,6 @@ void drawOLED1() {
           oled1.setCursor(0, 58);
           oled1.print(target[idx]);
         }
-        break;
-      case S_CONFIRM:
-        oled1.drawStr(0, 14, "REVIEW DONE");
-        oled1.setFont(u8g2_font_6x10_tr);
-        oled1.drawStr(0, 36, "Check the main");
-        oled1.drawStr(0, 48, "screen to confirm");
         break;
       case S_SAVING:
         oled1.drawStr(0, 30, "SAVING...");
@@ -611,8 +677,14 @@ void drawOLED2() {
         oled2.setFont(u8g2_font_6x10_tr);
         oled2.drawStr(0, 36, lastUid);
         break;
-      case S_EXERCISE:
-      case S_REVIEW: {
+      case S_PREVIEW:
+        oled2.drawStr(0, 14, "YOUR SET");
+        oled2.setFont(u8g2_font_6x10_tr);
+        oled2.drawStr(0, 34, exName[idx]);
+        oled2.drawStr(0, 48, "Go do it, then");
+        oled2.drawStr(0, 60, "tap your card again");
+        break;
+      case S_INPUT: {
         bool mob = exKind[idx] == 'm';
         oled2.drawStr(0, 14, mob ? "STATUS" : exKind[idx] == 'c' ? "MINUTES DONE" : "REPS DONE");
         if (mob) {
@@ -629,25 +701,21 @@ void drawOLED2() {
         if (w > 0) oled2.drawBox(68, 22, w, 8);
         oled2.setFont(u8g2_font_6x10_tr);
         oled2.setCursor(66, 46);
-        oled2.print("Step ");
-        oled2.print(idx + 1);
+        oled2.print("Set ");
+        oled2.print(setIdx[idx]);
         oled2.print("/");
-        oled2.print(numSteps);
+        oled2.print(setsOf[idx]);
         oled2.setCursor(66, 60);
-        oled2.print(mob ? "B1 = next" : actual[idx] >= target[idx] ? "Goal met" : "Keep going");
+        oled2.print(mob ? "B1 = save" : actual[idx] >= target[idx] ? "Goal met" : "Keep going");
         break;
       }
-      case S_CONFIRM:
       case S_SAVING:
       case S_SAVE_FAILED:
       case S_DONE:
         oled2.drawStr(0, 14, state == S_DONE ? "COMPLETE" : "SUMMARY");
         oled2.setFont(u8g2_font_6x10_tr);
         oled2.setCursor(0, 36);
-        oled2.print("Goals met: ");
-        oled2.print(targetsMet());
-        oled2.print("/");
-        oled2.print(numSteps);
+        oled2.print(exName[idx]);
         oled2.setCursor(0, 50);
         oled2.print("User: ");
         oled2.print(userName);
@@ -721,6 +789,8 @@ void setup() {
   initReader();
   delay(50);
 
+  calibratePotStartup();         // learn the pot's real end-to-end travel
+
   loadDefaults(defaultTarget);   // fill the step arrays with something sensible
   bool bound = Bridge.provide_safe("load_plan", loadPlan);
   bool boundSave = Bridge.provide_safe("save_result", saveDone);
@@ -744,7 +814,10 @@ void loop() {
   switch (state) {
     case S_SCAN:
       if (checkCard()) dirty = true;
-      else if (p1) { lastUid[0] = '\0'; startSession("Guest", defaultTarget); dirty = true; }
+      // Guest (no card): B1 starts a preview. There's no card to re-tap, so from the
+      // guest preview B1 moves on to input (see S_PREVIEW below).
+      else if (p1) { lastUid[0] = '\0'; inputTap = false; pairUid[0] = '\0';
+                     startSession("Guest", defaultTarget, false); }
       break;
 
     case S_LOADING:
@@ -752,7 +825,7 @@ void loop() {
       if (now - loadingSince > PLAN_WAIT_MS) {
         if (pendingUser >= 0) {
           Monitor.println("Server did not answer - using offline user list (will not be saved).");
-          startSession(USERS[pendingUser].name, USERS[pendingUser].target);
+          startSession(USERS[pendingUser].name, USERS[pendingUser].target, inputTap);
         } else {
           Monitor.println("Server did not answer and card not in offline list.");
           state = S_UNKNOWN; unknownSince = now;
@@ -764,6 +837,19 @@ void loop() {
     case S_UNKNOWN:
       if (checkCard()) dirty = true;                       // try another card
       else if (p1 || p2 || now - unknownSince > UNKNOWN_SHOW_MS) { goToScan(); dirty = true; }
+      break;
+
+    case S_PREVIEW:
+      // 1st tap of the pair: show the set, then go back to idle (B1 or 15 s) so the patient
+      // can do it and tap again to log. A guest has no card to re-tap, so B1 goes to input.
+      if (checkCard()) { dirty = true; }
+      else if (p1) {
+        if (fromServer || lastUid[0]) { endPreview(); }    // real card: idle, re-tap to log
+        else { startInput(); }                             // guest: straight to input
+        dirty = true;
+      } else if (now - previewSince > PREVIEW_IDLE_MS) {
+        endPreview(); dirty = true;                        // 30 s with no press
+      }
       break;
 
     case S_SAVING:
@@ -778,7 +864,7 @@ void loop() {
 
     case S_SAVE_FAILED:
       if (p1) { sendSave(); dirty = true; }                // retry (the server ignores duplicates)
-      else if (p2) { Monitor.println("Workout discarded."); goToScan(); dirty = true; }
+      else if (p2) { Monitor.println("Workout discarded."); pairUid[0] = '\0'; goToScan(); dirty = true; }
       break;
 
     case S_DONE:
@@ -786,7 +872,7 @@ void loop() {
       else if (p1) { goToScan(); dirty = true; }
       break;
 
-    case S_EXERCISE:
+    case S_INPUT:
       if (now - lastPotRead >= 20) {
         lastPotRead = now;
         int raw = readPot();
@@ -802,14 +888,16 @@ void loop() {
           }
         }
       }
-      if (p1) { goNext(); dirty = true; }
-      else if (p2) { goPrev(); dirty = true; }
-      break;
-
-    case S_REVIEW:
-    case S_CONFIRM:
-      if (p1) { goNext(); dirty = true; }
-      else if (p2) { goPrev(); dirty = true; }
+      if (p1) {                                            // save this set
+        pairUid[0] = '\0';                                 // pair is done; next tap is a fresh preview
+        confirmInput();
+        dirty = true;
+      } else if (now - inputSince > INPUT_IDLE_MS) {       // 30 s with no input: idle, nothing saved
+        Monitor.println("Input timed out - not saved.");
+        pairUid[0] = '\0';
+        goToScan();
+        dirty = true;
+      }
       break;
   }
 
