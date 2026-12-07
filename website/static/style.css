@@ -143,6 +143,8 @@ button.link {
   text-decoration: underline; text-underline-offset: 0.18em;
 }
 button.link.danger { color: var(--danger); }
+button.danger:not(.link) { color: var(--danger); background: var(--surface); border-color: var(--line-strong); }
+button.danger:not(.link):hover { color: #fff; background: var(--danger); border-color: var(--danger); }
 
 .actions { margin-top: 1rem; }
 
@@ -193,6 +195,13 @@ td.exercise { font-weight: 600; min-width: 9rem; }
 .panel h2 { font-size: 1.05rem; }
 .panel form.inline input[type="date"] { flex: 1 1 100%; }
 .panel input { width: 100%; }
+
+.add-patient { margin-bottom: 1.5rem; }
+.add-patient input { width: auto; flex: 1 1 14rem; }
+.add-patient .hint { margin: 0.6rem 0 0; }
+
+.danger-zone { margin-top: 1.25rem; padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.danger-zone .hint { margin: 0.4rem 0 0; }
 
 @media (max-width: 880px) {
   .patient-layout {

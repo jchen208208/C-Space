@@ -4,11 +4,17 @@
 {% block content %}
 <div class="page-head">
   <h1>Patients</h1>
+</div>
+
+<section class="panel add-patient">
+  <h2>Add patient</h2>
   <form method="post" action="{{ url_for('site.add_patient') }}" class="inline">
-    <input name="name" placeholder="Full name" aria-label="Full name" required maxlength="100">
+    <input name="name" value="{{ request.args.get('name', '') }}" placeholder="Full name" aria-label="Full name" required maxlength="100">
+    <input name="card_uid" value="{{ request.args.get('card_uid', '') }}" placeholder="Card ID, e.g. A1 B2 C3 D4" aria-label="Card ID" required maxlength="32">
     <button>Add patient</button>
   </form>
-</div>
+  <p class="hint">To find the card ID, tap the card on the station. A card that isn't registered yet shows its ID on the main screen.</p>
+</section>
 
 {% if patients %}
 <div class="table-wrap">
@@ -37,6 +43,6 @@
   </table>
 </div>
 {% else %}
-<p class="empty">No patients yet. Add one with their full name above.</p>
+<p class="empty">No patients yet. Add one above with their full name and card ID.</p>
 {% endif %}
 {% endblock %}

@@ -188,8 +188,15 @@
       <h2>Details</h2>
       <form method="post" action="{{ url_for('site.edit_patient', patient_id=patient.patient_id) }}" class="stack">
         <label>Name <input name="name" value="{{ patient.name }}" required maxlength="100"></label>
-        <label>Card ID <input name="card_uid" value="{{ patient.card_uid or '' }}" placeholder="e.g. CARD001" maxlength="32"></label>
+        <label>Card ID <input name="card_uid" value="{{ patient.card_uid or '' }}" placeholder="e.g. A1B2C3D4" required maxlength="32"></label>
         <button class="secondary">Save details</button>
+      </form>
+
+      <form method="post" action="{{ url_for('site.delete_patient', patient_id=patient.patient_id) }}" class="danger-zone">
+        {# single-quoted attribute: tojson escapes ' so the name can't break out of it #}
+        <button class="danger"
+                onclick='return confirm({{ ("Delete " ~ patient.name ~ "? This permanently removes their card, exercise plan, sessions and every logged set. It can't be undone.") | tojson }})'>Delete patient</button>
+        <p class="hint">Removes the patient and all their data for good.</p>
       </form>
     </section>
   </div>

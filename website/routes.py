@@ -6,9 +6,10 @@ import math
 from datetime import date
 
 from flask import Blueprint, flash, redirect, render_template, request, url_for
+from sqlalchemy import delete
 
 from database.extensions import db
-from database.models import Dosage, Patient, Session
+from database.models import Dosage, ExerciseLog, Patient, Session
 
 from .charts import completion_chart_svg, completion_summary
 from .progress import log_history, patient_flags, session_completion, session_status
@@ -48,6 +49,16 @@ def normalize_card(value):
     """'a1 b2:c3d4' -> 'A1B2C3D4'; blank -> None. The station API should use this too."""
     card = "".join(ch for ch in (value or "") if ch.isalnum()).upper()
     return card or None
+
+
+def _card_problem(card_uid, patient_id=None):
+    """Why this card can't be given to the patient (patient_id None = a new patient), or None if it's fine."""
+    if not card_uid:
+        return "Card ID is required. Tap the card at the station to see its ID."
+    owner = db.session.execute(db.select(Patient).where(Patient.card_uid == card_uid)).scalar_one_or_none()
+    if owner and owner.patient_id != patient_id:
+        return f"Card {card_uid} already belongs to {owner.name}."
+    return None
 
 
 def _number(value, cast, label):
@@ -99,16 +110,22 @@ def patient_list():
 
 @site.post("/patients")
 def add_patient():
+    """New patients get their name and card together, so every patient can use the station."""
     name = request.form.get("name", "").strip()
-    if not name:
-        flash("Name is required.")
-        return redirect(url_for("site.patient_list"))
+    typed_card = request.form.get("card_uid", "").strip()
+    card_uid = normalize_card(typed_card)
 
-    patient = Patient(name=name)
+    problem = "Name is required." if not name else _card_problem(card_uid)
+    if problem:
+        flash(f"Patient not added. {problem}")
+        # Send back what was typed so it doesn't have to be entered again
+        return redirect(url_for("site.patient_list", name=name, card_uid=typed_card))
+
+    patient = Patient(name=name, card_uid=card_uid)
     db.session.add(patient)
     db.session.commit()
-    flash(f"Added {name}.")
-    return _back_to(patient.patient_id)
+    flash(f"Added {name} with card {card_uid}. Next, add their exercises.")
+    return _back_to(patient.patient_id, "plan")
 
 
 @site.get("/patients/<int:patient_id>")
@@ -140,22 +157,31 @@ def edit_patient(patient_id):
     name = request.form.get("name", "").strip()
     card_uid = normalize_card(request.form.get("card_uid"))
 
-    if not name:
-        flash("Name is required.")
-        return _back_to(patient_id)
-    if card_uid:
-        owner = db.session.execute(
-            db.select(Patient).where(Patient.card_uid == card_uid, Patient.patient_id != patient_id)
-        ).scalar_one_or_none()
-        if owner:
-            flash(f"Card {card_uid} already belongs to {owner.name}.")
-            return _back_to(patient_id)
+    problem = "Name is required." if not name else _card_problem(card_uid, patient_id)
+    if problem:
+        flash(f"Details not saved. {problem}")
+        return _back_to(patient_id, "details")
 
     patient.name = name
     patient.card_uid = card_uid
     db.session.commit()
     flash("Details saved.")
     return _back_to(patient_id)
+
+
+@site.post("/patients/<int:patient_id>/delete")
+def delete_patient(patient_id):
+    """Delete a patient and everything stored about them: logged sets, exercise plan
+    (including removed exercises), sessions and card. This can't be undone."""
+    patient = db.get_or_404(Patient, patient_id)
+    name = patient.name
+    # Logs first: they point at the dosages
+    for model in (ExerciseLog, Dosage, Session):
+        db.session.execute(delete(model).where(model.patient_id == patient_id))
+    db.session.delete(patient)
+    db.session.commit()
+    flash(f"Deleted {name} and all their data.")
+    return redirect(url_for("site.patient_list"))
 
 
 # ---------- exercise plan (dosages) ----------
