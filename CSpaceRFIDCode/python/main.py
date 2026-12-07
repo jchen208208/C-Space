@@ -58,20 +58,26 @@ def _tell_sketch(name, msg):
 def plan_message(plan):
     """Server plan -> "OK;name;exercise|kind|dosage_id|first_set|sets|target;..." for the sketch.
     kind: s = strength (target = reps), c = cardio (target = minutes), m = mobility (target = 1).
-    The sketch shows one step per set, so the plan is cut off (between exercises) at MAX_STEPS sets."""
+    Exercises whose sets are all logged today are left out, so the first item is always the next
+    set due. "ALLDONE;name" means every exercise is finished for today.
+    The plan is cut off (between exercises) at MAX_STEPS sets."""
     name = _clean(plan["first_name"] or "Hi")
+    if not plan["exercises"]:
+        return "NOPLAN;" + name   # registered, but no exercises yet
     items, steps = [], 0
     for e in plan["exercises"]:
         kind = KINDS.get(e["type"], "m")
         sets = max(1, e.get("sets") or 1) if kind == "s" else 1
-        if steps + sets > MAX_STEPS:
+        if e["next_set"] > sets:
+            continue              # already finished today
+        if items and steps + sets > MAX_STEPS:
             print(f"Plan has more than {MAX_STEPS} sets: the station stops before {e['exercise']}")
             break
         target = e.get("reps") if kind == "s" else e.get("minutes") if kind == "c" else 1
         items.append(f"{_clean(e['exercise'])}|{kind}|{e['dosage_id']}|{e['next_set']}|{sets}|{target or 0}")
         steps += sets
     if not items:
-        return "NOPLAN;" + name   # registered, but no exercises yet
+        return "ALLDONE;" + name  # every exercise already logged today
     return "OK;" + name + ";" + ";".join(items)
 
 

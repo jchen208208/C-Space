@@ -23,8 +23,8 @@
 //    2. Come back and tap the SAME card again (within 10 minutes). Now the
 //       station lets you enter what you did for that one set. Strength: turn
 //       the knob to the reps done. Cardio: minutes. Mobility: done/skipped.
-//         - Press B1 to save that set. If you do nothing for 30 s it idles
-//           without saving.
+//         - Press B1 to save that set. If you leave the knob and B1 alone for
+//           30 s it idles without saving.
 //    3. "Saving..." until the website confirms. Then "Saved", or "Save failed"
 //       with B1 = retry, B2 = discard. Tap again (twice) for the next set.
 //
@@ -105,6 +105,7 @@ char userName[16] = "Guest";
 char lastUid[22] = "";          // "DE AD BE EF" style text
 int pendingUser = -1;           // offline fallback match for the card being loaded
 bool noPlan = false;            // card is registered but the patient has no exercises yet
+bool allDone = false;           // every exercise in the patient's plan is already logged today
 bool fromServer = false;        // plan came from the website, so the workout can be saved
 
 // Two-tap flow. Each tap-pair handles ONE set: the next one due (idx into the arrays).
@@ -303,16 +304,20 @@ void startSession(const char* name, const int* targets, bool input) {
 // Called from the Linux side (python/main.py) after a card tap.
 //   "UNKNOWN"                card isn't registered on the website
 //   "NOPLAN;name"            registered, but no exercises assigned yet
+//   "ALLDONE;name"           every exercise is already logged today
 //   "OK;name;exercise|kind|dosageId|firstSet|sets|target;..."
 //        kind: s = strength (target reps), c = cardio (target minutes), m = mobility
-//        Each exercise becomes one step per set (up to MAX_STEPS steps).
+//        The station uses the first exercise that still has sets left today.
 // Runs via provide_safe, i.e. from loop() context, so it can touch the session state.
 String loadPlan(String msg) {
   if (state != S_LOADING) return "ignored";       // answer arrived late (fallback already ran)
-  if (msg.startsWith("NOPLAN;")) {
-    strncpy(userName, msg.c_str() + 7, sizeof(userName) - 1);
+  if (msg.startsWith("NOPLAN;") || msg.startsWith("ALLDONE;")) {
+    bool done = msg.startsWith("ALLDONE;");
+    strncpy(userName, msg.c_str() + (done ? 8 : 7), sizeof(userName) - 1);
     userName[sizeof(userName) - 1] = '\0';
-    noPlan = true;
+    noPlan = !done;
+    allDone = done;
+    pairUid[0] = '\0';                             // nothing to log, so no 2nd tap is pending
     state = S_UNKNOWN; unknownSince = millis(); dirty = true;
     return "ok";
   }
@@ -324,6 +329,7 @@ String loadPlan(String msg) {
   String name = fieldAt(msg, ';', 1);
   int items = countFields(msg, ';');
   int n = 0;
+  bool anyValid = false;
   for (int k = 2; k < items && n < MAX_STEPS; k++) {
     String item = fieldAt(msg, ';', k);
     String ex = fieldAt(item, '|', 0);
@@ -335,8 +341,10 @@ String loadPlan(String msg) {
     if (ex.length() == 0 || id <= 0 || (kind != 's' && kind != 'c' && kind != 'm')) continue;
     if (first < 1) first = 1;
     if (sets < 1) sets = 1;
-    // Two-tap flow: one tap-pair = one set. Keep only the next due set, which is
-    // the first set of the first exercise the server sent (its next_set onwards).
+    anyValid = true;
+    if (first > sets) continue;   // all of this exercise's sets are logged today: move on
+    // Two-tap flow: one tap-pair = one set. Keep only the next due set: the next_set
+    // of the first exercise that still has sets left today.
     strncpy(exName[0], ex.c_str(), 16); exName[0][16] = '\0';
     exKind[0] = kind;
     dosageId[0] = id;
@@ -348,7 +356,16 @@ String loadPlan(String msg) {
     n = 1;
     break;                        // only the first exercise/set matters for this tap-pair
   }
-  if (n == 0) { state = S_UNKNOWN; unknownSince = millis(); dirty = true; return "empty"; }
+  if (n == 0) {
+    if (anyValid) {               // the plan has exercises, but they're all finished today
+      strncpy(userName, name.c_str(), sizeof(userName) - 1);
+      userName[sizeof(userName) - 1] = '\0';
+      allDone = true;
+    }
+    pairUid[0] = '\0';
+    state = S_UNKNOWN; unknownSince = millis(); dirty = true;
+    return anyValid ? "ok" : "empty";
+  }
   strncpy(userName, name.c_str(), sizeof(userName) - 1);
   userName[sizeof(userName) - 1] = '\0';
   numSteps = 1;
@@ -483,6 +500,7 @@ bool checkCard() {
   // load_plan. If nothing arrives in PLAN_WAIT_MS, loop() falls back to USERS[].
   pendingUser = findUser(rfid.uid);
   noPlan = false;
+  allDone = false;
   state = S_LOADING;
   loadingSince = millis();
   Bridge.notify("card_tap", String(lastUid));
@@ -549,9 +567,9 @@ void drawLCD() {
       lcd.print("Loading plan...");
       break;
     case S_UNKNOWN:
-      lcd.print(noPlan ? "No plan yet for" : "Unknown card");
+      lcd.print(allDone ? "All done today!" : noPlan ? "No plan yet for" : "Unknown card");
       lcd.setCursor(0, 1);
-      lcd.print(noPlan ? userName : lastUid);
+      lcd.print(allDone || noPlan ? userName : lastUid);
       break;
     case S_PREVIEW:
       lcd.print(exName[idx]);
@@ -609,6 +627,13 @@ void drawOLED1() {
         oled1.drawStr(0, 30, "LOADING...");
         break;
       case S_UNKNOWN:
+        if (allDone) {
+          oled1.drawStr(0, 14, "ALL DONE");
+          oled1.setFont(u8g2_font_6x10_tr);
+          oled1.drawStr(0, 36, "Every set is logged");
+          oled1.drawStr(0, 48, "for today. Nice!");
+          break;
+        }
         oled1.drawStr(0, 14, "UNKNOWN CARD");
         oled1.setFont(u8g2_font_6x10_tr);
         oled1.drawStr(0, 36, "Not registered.");
@@ -673,9 +698,9 @@ void drawOLED2() {
         oled2.drawStr(0, 30, "PLEASE WAIT");
         break;
       case S_UNKNOWN:
-        oled2.drawStr(0, 14, "CARD UID");
+        oled2.drawStr(0, 14, allDone ? "SEE YOU NEXT TIME" : "CARD UID");
         oled2.setFont(u8g2_font_6x10_tr);
-        oled2.drawStr(0, 36, lastUid);
+        oled2.drawStr(0, 36, allDone ? userName : lastUid);
         break;
       case S_PREVIEW:
         oled2.drawStr(0, 14, "YOUR SET");
@@ -840,7 +865,7 @@ void loop() {
       break;
 
     case S_PREVIEW:
-      // 1st tap of the pair: show the set, then go back to idle (B1 or 15 s) so the patient
+      // 1st tap of the pair: show the set, then go back to idle (B1 or 30 s) so the patient
       // can do it and tap again to log. A guest has no card to re-tap, so B1 goes to input.
       if (checkCard()) { dirty = true; }
       else if (p1) {
@@ -878,13 +903,13 @@ void loop() {
         int raw = readPot();
         if (exKind[idx] == 'm') {
           // Mobility: done by default; a clear turn of the knob switches done <-> skipped
-          if (abs(raw - potBase) > TOGGLE_MARGIN) { actual[idx] = actual[idx] ? 0 : 1; potBase = raw; dirty = true; }
+          if (abs(raw - potBase) > TOGGLE_MARGIN) { actual[idx] = actual[idx] ? 0 : 1; potBase = raw; dirty = true; inputSince = now; }
         } else {
           // Strength / cardio: the knob sets reps / minutes
-          if (!potLive && abs(raw - potBase) > PICKUP_MARGIN) { potLive = true; dirty = true; }
+          if (!potLive && abs(raw - potBase) > PICKUP_MARGIN) { potLive = true; dirty = true; inputSince = now; }
           if (potLive) {
             int r = potToValue(raw, actual[idx], maxForKind(exKind[idx]));
-            if (r != actual[idx]) { actual[idx] = r; dirty = true; }
+            if (r != actual[idx]) { actual[idx] = r; dirty = true; inputSince = now; }   // turning the knob keeps the screen alive
           }
         }
       }
@@ -892,7 +917,7 @@ void loop() {
         pairUid[0] = '\0';                                 // pair is done; next tap is a fresh preview
         confirmInput();
         dirty = true;
-      } else if (now - inputSince > INPUT_IDLE_MS) {       // 30 s with no input: idle, nothing saved
+      } else if (now - inputSince > INPUT_IDLE_MS) {       // 30 s without touching the knob or B1: idle, nothing saved
         Monitor.println("Input timed out - not saved.");
         pairUid[0] = '\0';
         goToScan();
