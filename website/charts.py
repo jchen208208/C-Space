@@ -13,11 +13,11 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
 # Same values as the tokens at the top of static/style.css.
-ACCENT = "#1F6B5A"
-WARN = "#A86A12"
-INK = "#1C2B2D"
-MUTED = "#5E6B6D"
-LINE = "#DCE2E0"
+ACCENT = "#EAAB00"   # Waterloo gold level 4: completion bars (darker gold, so they show on white)
+WARN = "#000000"     # Waterloo black: "missed" marker (always labelled "missed")
+INK = "#111111"
+MUTED = "#5C5C5C"
+LINE = "#DFDFDF"
 
 
 def _day_label(day):

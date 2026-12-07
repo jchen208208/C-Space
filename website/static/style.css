@@ -1,16 +1,24 @@
-/* CCCARE staff site. Colours are mirrored in website/charts.py — change both together. */
+/* CCCARE staff site. Colours are mirrored in website/charts.py — change both together.
+   Theme: University of Waterloo gold + black (uwaterloo.ca/brand/how-express-our-brand/colour).
+   Gold is never used for text on white (too little contrast): on white pages it fills buttons,
+   badges and bars with black text on them, and underlines links. Gold text only goes on black. */
 :root {
-  --bg: #F5F7F6;
+  --bg: #F6F6F4;
   --surface: #FFFFFF;
-  --ink: #1C2B2D;
-  --muted: #5E6B6D;
-  --line: #DCE2E0;
-  --line-strong: #C5CDCA;
-  --accent: #1F6B5A;
-  --accent-hover: #185647;
-  --accent-soft: #E6F0ED;
-  --warn: #A86A12;
-  --warn-soft: #FBF1E1;
+  --ink: #111111;
+  --muted: #5C5C5C;
+  --line: #DFDFDF;          /* Waterloo grey level 1 */
+  --line-strong: #BDBDBD;
+
+  --black: #000000;         /* Waterloo black */
+  --gold: #FED34C;          /* Waterloo gold (primary) */
+  --gold-hover: #EAAB00;    /* Waterloo gold level 4 */
+  --gold-soft: #FFF6D8;
+  --on-gold: #000000;       /* text on gold */
+
+  --accent: #000000;        /* links, focus rings */
+  --accent-soft: #FFF6D8;   /* pale gold: notices, hovers */
+
   --danger: #A63D2F;
 
   --font: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
@@ -40,8 +48,13 @@ h2 { font-size: 1.25rem; font-weight: 600; margin-bottom: 0.75rem; }
 h3 { font-size: 1rem; font-weight: 600; margin-bottom: 0.5rem; }
 p { margin: 0 0 0.75rem; }
 
-a { color: var(--accent); text-underline-offset: 0.18em; }
-a:hover { color: var(--accent-hover); }
+a {
+  color: var(--accent);
+  text-decoration-color: var(--gold-hover);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+a:hover { text-decoration-color: var(--accent); }
 
 .muted { color: var(--muted); }
 .small, .hint { font-size: 0.875rem; }
@@ -56,26 +69,26 @@ a:hover { color: var(--accent-hover); }
 }
 
 /* ---------- top bar ---------- */
-.topbar { background: var(--surface); border-bottom: 1px solid var(--line); }
+.topbar { background: var(--black); border-bottom: 4px solid var(--gold); }
 .topbar-inner {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 0.5rem 2rem;
   max-width: 1160px; margin: 0 auto; padding: 0.85rem var(--gutter);
 }
-.brand { color: var(--ink); text-decoration: none; font-size: 1.05rem; }
+.brand, .brand:hover { color: var(--gold); text-decoration: none; font-size: 1.05rem; }
 .brand strong { font-weight: 700; letter-spacing: 0.01em; }
-.brand span { color: var(--muted); }
-.brand:hover { color: var(--ink); }
+
+.topbar :focus-visible { outline-color: var(--gold); }
 
 nav { display: flex; gap: 1.5rem; }
 nav a {
   padding: 0.25rem 0;
-  color: var(--muted);
+  color: var(--gold);
   text-decoration: none;
   border-bottom: 2px solid transparent;
 }
-nav a:hover { color: var(--ink); }
-nav a[aria-current="page"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+nav a:hover { border-bottom-color: var(--gold-hover); }
+nav a[aria-current="page"] { font-weight: 700; border-bottom-color: var(--gold); }
 
 /* ---------- page ---------- */
 main { max-width: 1160px; margin: 0 auto; padding: 2rem var(--gutter) 4rem; }
@@ -84,7 +97,7 @@ main { max-width: 1160px; margin: 0 auto; padding: 2rem var(--gutter) 4rem; }
   margin-bottom: 1.5rem;
   padding: 0.65rem 1rem;
   background: var(--accent-soft);
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--gold-hover);
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
@@ -113,7 +126,7 @@ input, select {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
 }
-input::placeholder { color: #8A9597; }
+input::placeholder { color: #8A8A8A; }
 input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var(--accent); }
 input.num { width: 4.5rem; font-variant-numeric: tabular-nums; }
 table.plan input.num { width: 4.25rem; }
@@ -127,15 +140,15 @@ button {
   padding: 0.35rem 1rem;
   font: inherit;
   font-weight: 600;
-  color: #fff;
-  background: var(--accent);
-  border: 1px solid var(--accent);
+  color: var(--on-gold);
+  background: var(--gold);
+  border: 1px solid var(--gold);
   border-radius: var(--radius);
   cursor: pointer;
 }
-button:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-button.secondary { color: var(--accent); background: var(--surface); border-color: var(--line-strong); }
-button.secondary:hover { background: var(--accent-soft); border-color: var(--accent); }
+button:hover { background: var(--gold-hover); border-color: var(--gold-hover); }
+button.secondary { color: var(--ink); background: var(--surface); border-color: var(--line-strong); }
+button.secondary:hover { background: var(--gold-soft); border-color: var(--gold-hover); }
 button.link {
   min-height: 0; padding: 0;
   font-weight: 400; color: var(--accent);
@@ -159,7 +172,7 @@ th.n, td.n { text-align: right; }
 table.patients { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-panel); border-collapse: separate; border-spacing: 0; }
 table.patients th, table.patients td { padding: 0.75rem 1rem; }
 table.patients tbody tr:last-child td { border-bottom: 0; }
-table.patients tbody tr:hover { background: #F8FAF9; }
+table.patients tbody tr:hover { background: #FFFBEB; }
 .name { font-weight: 600; text-decoration: none; }
 .name:hover { text-decoration: underline; }
 
@@ -248,18 +261,18 @@ td.exercise { font-weight: 600; min-width: 9rem; }
   font-variant-numeric: tabular-nums;
 }
 .status { font-size: 0.8rem; padding: 0.05rem 0.55rem; border-radius: 999px; }
-.status-attended { color: var(--accent); background: var(--accent-soft); }
-.status-missed { color: #7A4C0B; background: var(--warn-soft); }
+.status-attended { color: var(--on-gold); background: var(--gold); }
+.status-missed { color: var(--gold); background: var(--black); }
 .status-upcoming, .status-today { color: var(--muted); background: var(--bg); border: 1px solid var(--line); }
 
 /* ---------- progress flags ---------- */
 .flags { display: grid; gap: 0.6rem; margin: 0; padding: 0; list-style: none; }
 .flag-item { display: grid; gap: 0.15rem; padding: 0.6rem 0.8rem; font-size: 0.9rem; border-left: 3px solid; border-radius: 0 var(--radius) var(--radius) 0; }
-.flag-item.flag-increase_load { background: var(--accent-soft); border-color: var(--accent); }
-.flag-item.flag-new_exercises { background: var(--warn-soft); border-color: var(--warn); }
+.flag-item.flag-increase_load { background: var(--gold-soft); border-color: var(--gold-hover); }
+.flag-item.flag-new_exercises { background: #F2F2F2; border-color: var(--black); }
 .flag { display: inline-block; margin: 0.1rem 0.3rem 0.1rem 0; padding: 0.05rem 0.55rem; font-size: 0.8rem; border-radius: 999px; }
-.flag.flag-increase_load { color: var(--accent); background: var(--accent-soft); }
-.flag.flag-new_exercises { color: #7A4C0B; background: var(--warn-soft); }
+.flag.flag-increase_load { color: var(--on-gold); background: var(--gold); }
+.flag.flag-new_exercises { color: var(--gold); background: var(--black); }
 
 /* ---------- station simulator ---------- */
 .intro { max-width: 62ch; color: var(--muted); }
@@ -268,17 +281,17 @@ td.exercise { font-weight: 600; min-width: 9rem; }
 .station {
   width: 320px; max-width: 100%;
   padding: 1.1rem;
-  background: #2C3A3C;
+  background: #1A1A1A;
   border-radius: 16px;
-  box-shadow: inset 0 0 0 1px #3B4B4E;
+  box-shadow: inset 0 0 0 1px #333333, inset 0 4px 0 var(--gold);
 }
 .screen {
   min-height: 7.5rem;
   padding: 0.75rem;
   font-family: var(--mono);
   font-size: 0.95rem;
-  color: #CFEFE6;
-  background: #050807;
+  color: var(--gold);
+  background: #000000;
   border-radius: 6px;
 }
 .screen .line { min-height: 1.5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -286,17 +299,17 @@ td.exercise { font-weight: 600; min-width: 9rem; }
 .station-buttons button {
   flex: 1; padding: 0.55rem 0;
   font-size: 1.35rem; line-height: 1;
-  color: #E9EFEE; background: #3E5053; border-color: #4C6063;
+  color: #F2F2F2; background: #333333; border-color: #444444;
   border-radius: 999px;
 }
-.station-buttons button:hover { background: #4A5E61; }
-.station-buttons #ok { background: var(--accent); border-color: var(--accent); }
-.station-buttons #ok:hover { background: var(--accent-hover); }
+.station-buttons button:hover { background: #444444; }
+.station-buttons #ok { color: var(--on-gold); background: var(--gold); border-color: var(--gold); }
+.station-buttons #ok:hover { background: var(--gold-hover); border-color: var(--gold-hover); }
 .tap { flex: 1; min-width: 260px; }
 .tap .hint { margin-top: 1.25rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .chip { color: var(--accent); background: var(--surface); border-color: var(--line-strong); font-weight: 400; }
-.chip:hover { background: var(--accent-soft); border-color: var(--accent); }
+.chip:hover { background: var(--gold-soft); border-color: var(--gold-hover); }
 .sim-log { margin-top: 3rem; padding-top: 2rem; border-top: 1px solid var(--line); }
 .requests { padding-left: 1.25rem; font-size: 0.85rem; }
 .requests pre {
