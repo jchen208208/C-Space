@@ -56,7 +56,7 @@ function render() {
   const hi = `Hi ${current.first_name}!`;
   if (current.type === "strength") {
     const load = current.load_lb == null ? "body wt" : `${current.load_lb} lb`;
-    show(hi, current.exercise, `Set ${current.set}/${current.sets}  ${load}`, `Reps: ${value}`);
+    show(hi, current.exercise, `Set ${current.set_in_round ?? current.set}/${current.sets}  ${load}`, `Reps: ${value}`);
   } else if (current.type === "cardio") {
     show(hi, current.exercise, "Cardio", `Minutes: ${value}`);
   } else {
@@ -151,7 +151,9 @@ async function confirmSet() {
   const finished = current;
   const { status, reply } = await call("GET", `/api/next?card=${encodeURIComponent(card)}`);
   busy = false;
-  if (status === 200 && !reply.done && reply.dosage_id === finished.dosage_id) {
+  // (set_in_round 1 = a new round of the plan has started: the patient taps in for that.)
+  if (status === 200 && !reply.done && reply.dosage_id === finished.dosage_id
+      && (reply.set_in_round ?? reply.set) > 1) {
     showExercise(reply);
   } else if (status === 200 && reply.done) {
     showMessage("Saved ✓", `${finished.exercise} done.`, "All done for today!");

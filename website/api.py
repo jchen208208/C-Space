@@ -3,9 +3,11 @@
 GET /api/next?card=CARD001
     The next exercise for the patient with this card.
     200 {"done": false, "first_name": "Pat", "dosage_id": 5, "exercise": "Goblet squats",
-         "type": "strength", "set": 1, "sets": 2, "reps": 15, "load_lb": 10.0, "minutes": null}
-    200 {"done": true, "first_name": "Pat", "no_plan": false}      everything done today
-                                                                    (no_plan: true = nothing assigned yet)
+         "type": "strength", "set": 1, "set_in_round": 1, "sets": 2, "reps": 15, "load_lb": 10.0,
+         "minutes": null}
+        set is the number to log; it keeps counting up when the patient does the plan again the same
+        day (3, 4, ... for a 2-set exercise). set_in_round is the one to show (1 or 2).
+    200 {"done": true, "first_name": "Pat", "no_plan": true}       nothing assigned yet
     404 {"error": "unknown_card", "message": "..."}
 
 POST /api/log      JSON body, e.g. {"card": "CARD001", "dosage_id": 5, "set": 1, "reps": 15, "load_lb": 10}
@@ -91,6 +93,27 @@ def _last_set_today(patient_id):
     return {dosage_id: last or 0 for dosage_id, last in db.session.execute(query).all()}
 
 
+def _active_plan(patient):
+    return sorted((d for d in patient.dosages if d.is_active), key=lambda d: (d.position, d.dosage_id))
+
+
+def _due_today(plan, last_set):
+    """{dosage_id: set number to log next} for the exercises still due in today's current round.
+
+    A round is one pass through the whole plan, and patients can do as many rounds a day as they
+    like. Set numbers keep counting up through the day (a 2-set exercise logs sets 1-2 in the first
+    round and 3-4 in the second), so a later round never overwrites an earlier one. When every
+    exercise has finished the current round, the next round starts with the first exercise again."""
+    if not plan:
+        return {}
+    rounds_done = min(last_set.get(d.dosage_id, 0) // _sets_required(d) for d in plan)
+    return {
+        d.dosage_id: last_set.get(d.dosage_id, 0) + 1
+        for d in plan
+        if last_set.get(d.dosage_id, 0) < (rounds_done + 1) * _sets_required(d)
+    }
+
+
 def _save_set(patient, dosage, set_number, reps, load_lb, minutes):
     """Log one set. If that set was already logged today (e.g. a retry), update it instead of adding
     a duplicate. Returns True if an existing log was updated. The caller commits."""
@@ -137,18 +160,19 @@ def next_exercise():
     if patient is None:
         return _error(404, "unknown_card", "This card isn't assigned to a patient.")
 
-    plan = sorted((d for d in patient.dosages if d.is_active), key=lambda d: (d.position, d.dosage_id))
-    done_today = _sets_done_today(patient.patient_id)
+    plan = _active_plan(patient)
+    due = _due_today(plan, _last_set_today(patient.patient_id))
     for dosage in plan:
-        sets_done = done_today.get(dosage.dosage_id, 0)
-        if sets_done < _sets_required(dosage):
+        if dosage.dosage_id in due:
+            set_number = due[dosage.dosage_id]
             return jsonify(
                 done=False,
                 first_name=_first_name(patient),
                 dosage_id=dosage.dosage_id,
                 exercise=dosage.exercise,
                 type=dosage.exercise_type,
-                set=sets_done + 1,
+                set=set_number,
+                set_in_round=(set_number - 1) % _sets_required(dosage) + 1,
                 sets=_sets_required(dosage),
                 reps=dosage.reps,
                 load_lb=dosage.load_lb,
@@ -167,22 +191,26 @@ def plan():
          "next_set": 1}, ...]}
     404 {"error": "unknown_card", ...}
 
-    next_set is the set number to log first: 1, or higher if the patient already logged sets of
-    that exercise today. The station sends dosage_id and set numbers back to POST /api/workout.
+    next_set is the set number to log next: 1, or higher if the patient already logged sets of
+    that exercise today. due is true for the exercises left in the current round (see _due_today):
+    once the whole plan is done, the next round starts and every exercise is due again, with
+    next_set counting on (3, 4, ... for a 2-set exercise). The station sends dosage_id and set
+    numbers back to POST /api/workout.
     """
     if not request.args.get("card"):
         return _error(400, "missing_card", "Add ?card=<card ID> to the URL.")
     patient = _patient_for_card(request.args["card"])
     if patient is None:
         return _error(404, "unknown_card", "This card isn't assigned to a patient.")
-    dosages = sorted((d for d in patient.dosages if d.is_active), key=lambda d: (d.position, d.dosage_id))
+    dosages = _active_plan(patient)
     last_set = _last_set_today(patient.patient_id)
+    due = _due_today(dosages, last_set)
     return jsonify(
         first_name=_first_name(patient),
         exercises=[
             dict(dosage_id=d.dosage_id, exercise=d.exercise, type=d.exercise_type, sets=d.sets,
                  reps=d.reps, load_lb=d.load_lb, minutes=d.minutes,
-                 next_set=last_set.get(d.dosage_id, 0) + 1)
+                 next_set=last_set.get(d.dosage_id, 0) + 1, due=d.dosage_id in due)
             for d in dosages
         ],
     )

@@ -58,8 +58,10 @@ def _tell_sketch(name, msg):
 def plan_message(plan):
     """Server plan -> "OK;name;exercise|kind|dosage_id|first_set|sets|target;..." for the sketch.
     kind: s = strength (target = reps), c = cardio (target = minutes), m = mobility (target = 1).
-    Exercises whose sets are all logged today are left out, so the first item is always the next
-    set due. "ALLDONE;name" means every exercise is finished for today.
+    Only exercises still due in the current round are sent, so the first item is always the next
+    set due. Once the whole plan is done, the server starts a new round (the patient can do the
+    plan more than once a day) and first_set keeps counting up: 3, 4, ... for a 2-set exercise.
+    "ALLDONE;name" (only from a server without rounds) means everything is finished for today.
     The plan is cut off (between exercises) at MAX_STEPS sets."""
     name = _clean(plan["first_name"] or "Hi")
     if not plan["exercises"]:
@@ -68,8 +70,8 @@ def plan_message(plan):
     for e in plan["exercises"]:
         kind = KINDS.get(e["type"], "m")
         sets = max(1, e.get("sets") or 1) if kind == "s" else 1
-        if e["next_set"] > sets:
-            continue              # already finished today
+        if not e.get("due", e["next_set"] <= sets):
+            continue              # already done in this round
         if items and steps + sets > MAX_STEPS:
             print(f"Plan has more than {MAX_STEPS} sets: the station stops before {e['exercise']}")
             break

@@ -40,19 +40,6 @@
   </section>
 
   <div class="area-main">
-    <section id="attendance">
-      <h2>Attendance</h2>
-      {% if chart_svg %}
-      <p class="lede">{{ chart_summary }}</p>
-      <figure class="chart">
-        {{ chart_svg }}
-        <figcaption class="hint">Share of the planned sets logged at each session, up to the last 12 sessions. Hover a bar for details.</figcaption>
-      </figure>
-      {% else %}
-      <p class="empty">No sessions yet. Bars appear after the patient logs at the station or misses a scheduled session.</p>
-      {% endif %}
-    </section>
-
     <section id="plan">
       <h2>Exercise plan</h2>
 

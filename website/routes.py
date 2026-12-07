@@ -11,8 +11,8 @@ from sqlalchemy import delete
 from database.extensions import db
 from database.models import Dosage, ExerciseLog, Patient, Session
 
-from .charts import completion_chart_svg, completion_summary
-from .progress import log_history, patient_flags, session_completion, session_status
+# The attendance chart (charts.py + progress.session_completion) is turned off for now.
+from .progress import log_history, patient_flags, session_status
 
 # This folder holds its own templates/ and static/ (CSS).
 site = Blueprint("site", __name__, template_folder="templates", static_folder="static", static_url_path="/static")
@@ -134,7 +134,6 @@ def patient_detail(patient_id):
     dosages = sorted((d for d in patient.dosages if d.is_active), key=lambda d: (d.position, d.dosage_id))
     sessions = sorted(patient.sessions, key=lambda s: s.date or date.min, reverse=True)
     history, session_count = log_history(patient)
-    completion = session_completion(patient)
     return render_template(
         "patient.html",
         patient=patient,
@@ -144,8 +143,6 @@ def patient_detail(patient_id):
         session_count=session_count,
         sessions=sessions,
         session_status=session_status(patient),
-        chart_svg=completion_chart_svg(completion),
-        chart_summary=completion_summary(completion),
         sample_exercises=SAMPLE_EXERCISES,
         today=date.today().isoformat(),
     )

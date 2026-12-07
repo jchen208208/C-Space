@@ -307,7 +307,7 @@ void startSession(const char* name, const int* targets, bool input) {
 //   "ALLDONE;name"           every exercise is already logged today
 //   "OK;name;exercise|kind|dosageId|firstSet|sets|target;..."
 //        kind: s = strength (target reps), c = cardio (target minutes), m = mobility
-//        The station uses the first exercise that still has sets left today.
+//        Only exercises still due in the current round are sent; the station uses the first.
 // Runs via provide_safe, i.e. from loop() context, so it can touch the session state.
 String loadPlan(String msg) {
   if (state != S_LOADING) return "ignored";       // answer arrived late (fallback already ran)
@@ -342,14 +342,15 @@ String loadPlan(String msg) {
     if (first < 1) first = 1;
     if (sets < 1) sets = 1;
     anyValid = true;
-    if (first > sets) continue;   // all of this exercise's sets are logged today: move on
-    // Two-tap flow: one tap-pair = one set. Keep only the next due set: the next_set
-    // of the first exercise that still has sets left today.
+    // Two-tap flow: one tap-pair = one set. python/main.py only sends the exercises still due
+    // in the current round, so the first item holds the next set to do. A patient can do the
+    // plan more than once a day: in a later round the set number keeps counting up (3, 4, ...
+    // for a 2-set exercise) so earlier rounds aren't overwritten.
     strncpy(exName[0], ex.c_str(), 16); exName[0][16] = '\0';
     exKind[0] = kind;
     dosageId[0] = id;
     setNo[0] = first;             // the exact set number the server wants logged next
-    setIdx[0] = first;            // shown as "Set first/sets"
+    setIdx[0] = (first - 1) % sets + 1;   // shown as "Set x/sets" (set 3 of a 2-set exercise = 1/2)
     setsOf[0] = sets;
     target[0] = clampInt(tgt, 0, maxForKind(kind));
     actual[0] = (kind == 'm') ? 1 : 0;             // mobility starts as "done"
