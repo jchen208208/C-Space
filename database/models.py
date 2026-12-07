@@ -25,6 +25,9 @@ class Session(db.Model):
     date = db.Column(db.Date)
     is_active = db.Column(db.Boolean, default=False)
     is_scheduled = db.Column(db.Boolean, default=True)
+    # When staff added it: only station activity after this counts as attending it.
+    # Empty for sessions added before this column existed (anything that day counts).
+    created_at = db.Column(db.DateTime, default=datetime.now)
 
     patient_id = db.Column(
         db.Integer,
@@ -68,6 +71,9 @@ class ExerciseLog(db.Model):
     reps = db.Column(db.Integer)
     load_lb = db.Column(db.Float)
     minutes = db.Column(db.Integer)
+    # How long the set took, in seconds: the station's 1st tap (preview) to 2nd tap (log).
+    # Empty for sets logged without the two-tap flow (simulator, older stations).
+    elapsed_s = db.Column(db.Integer)
     logged_at = db.Column(db.DateTime, default=datetime.now)
 
     patient = db.relationship("Patient", back_populates="logs")

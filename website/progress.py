@@ -12,7 +12,7 @@ Flags follow CCCARE's rules from the "Dosages & Exercise Sessions" doc:
 """
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
 
 REPS_TO_PROGRESS = 20
 SESSIONS_IN_A_ROW = 2
@@ -134,22 +134,58 @@ def session_completion(patient, max_sessions=12, today=None):
     return rows
 
 
+def _round_starts(day_logs, dosages):
+    """When each round of the plan done on one day started, earliest first.
+
+    A round is one pass through the whole plan (see _due_today in api.py). Set numbers keep
+    counting up through the day, so set 3 of a 2-set exercise belongs to the 2nd round."""
+    starts = {}
+    for log in day_logs:
+        dosage = dosages.get(log.dosage_id)
+        per_round = _units(dosage) if dosage else 1
+        round_no = (max(log.set_number or 1, 1) - 1) // per_round + 1
+        if round_no not in starts or log.logged_at < starts[round_no]:
+            starts[round_no] = log.logged_at
+    return sorted(starts.values())
+
+
 def session_status(patient, today=None):
-    """{date: "attended" | "missed" | "upcoming"} for every scheduled session."""
+    """{session_id: "attended" | "missed" | "today" | "upcoming"} for every scheduled session.
+
+    Each round of the plan done at the station attends one session that day. A session added on
+    its own day only counts rounds started after it was added, so it shows "today" until the
+    patient does a round, not "attended" because of something they did earlier. A session added
+    ahead of time, or afterwards to record a past day, counts anything done that day."""
     today = today or date.today()
-    logged = set(_logs_by_day(patient.logs))
-    status = {}
+    dosages = {d.dosage_id: d for d in patient.dosages}
+    rounds = {day: _round_starts(logs, dosages) for day, logs in _logs_by_day(patient.logs).items()}
+
+    def counts_from(s):
+        start_of_day = datetime.combine(s.date, time.min)
+        if s.created_at is not None and s.created_at.date() == s.date:
+            return s.created_at
+        return start_of_day
+
+    by_day = defaultdict(list)
     for s in patient.sessions:
-        if s.date is None:
-            continue
-        if s.date in logged:
-            status[s.date] = "attended"
-        elif s.date > today:
-            status[s.date] = "upcoming"
-        elif s.date == today:
-            status[s.date] = "today"
-        else:
-            status[s.date] = "missed"
+        if s.date is not None:
+            by_day[s.date].append(s)
+
+    status = {}
+    for day, sessions in by_day.items():
+        unused = list(rounds.get(day, []))
+        # Earliest-added session first, each taking the earliest round it can count.
+        for s in sorted(sessions, key=lambda s: (counts_from(s), s.session_id)):
+            start = next((t for t in unused if t >= counts_from(s)), None)
+            if start is not None:
+                unused.remove(start)
+                status[s.session_id] = "attended"
+            elif day > today:
+                status[s.session_id] = "upcoming"
+            elif day == today:
+                status[s.session_id] = "today"
+            else:
+                status[s.session_id] = "missed"
     return status
 
 

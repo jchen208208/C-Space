@@ -20,8 +20,9 @@
 //       from the website and the station shows the NEXT set to do (preview):
 //       exercise name and target reps/minutes. No input yet.
 //         - Press B1 (OK) (or wait 30 s) to go back to idle, then go do the set.
-//    2. Come back and tap the SAME card again (within 10 minutes). Now the
-//       station lets you enter what you did for that one set. Strength: turn
+//    2. Come back and tap the SAME card again (within 10 minutes). Other
+//       patients can tap their own cards in between: each card keeps its own
+//       open set. Now the station lets you enter what you did for that one set. Strength: turn
 //       the knob to the reps done. Cardio: minutes. Mobility: done/skipped.
 //         - Press B1 to save that set. If you leave the knob and B1 alone for
 //           30 s it idles without saving.
@@ -111,8 +112,15 @@ bool fromServer = false;        // plan came from the website, so the workout ca
 // Two-tap flow. Each tap-pair handles ONE set: the next one due (idx into the arrays).
 // loadPlan fills the arrays with the plan; the station then works on step `idx` only.
 bool inputTap = false;          // this tap is the 2nd of a pair (enter reps) vs the 1st (preview)
-char pairUid[22] = "";          // UID whose preview is "open" (waiting for the input tap)
-unsigned long pairSince = 0;    // millis() when that preview started (10-min window)
+
+// Open pairs: cards that have seen their set (1st tap) and not logged it yet. One per card, so
+// patients can take turns: card 1 previews, card 2 previews, card 1's next tap still logs card 1's
+// set. A pair closes when its set is saved or dropped, or after PAIR_WINDOW_MS.
+const int MAX_PAIRS = 16;
+struct Pair { char uid[22]; unsigned long since; };   // uid "" = free slot; since = 1st tap millis()
+Pair pairs[MAX_PAIRS];
+long setSeconds = -1;           // how long this set took: 1st tap (preview) to 2nd tap (log), in
+                                // seconds; sent with the save. -1 = unknown (guest, offline)
 
 enum SaveResult { SAVE_OK, SAVE_GUEST, SAVE_OFFLINE };
 SaveResult saveResult = SAVE_OK;
@@ -150,6 +158,47 @@ const unsigned long UNKNOWN_SHOW_MS = 4000;
 
 // ---------- Small helpers ----------
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// ---------- Open pairs (see `pairs`) ----------
+// The open pair for this card, or -1. Pairs older than PAIR_WINDOW_MS are closed on the way.
+int findPair(const char* uid, unsigned long now) {
+  int found = -1;
+  for (int i = 0; i < MAX_PAIRS; i++) {
+    if (!pairs[i].uid[0]) continue;
+    if (now - pairs[i].since > PAIR_WINDOW_MS) { pairs[i].uid[0] = '\0'; continue; }
+    if (strcmp(pairs[i].uid, uid) == 0) found = i;
+  }
+  return found;
+}
+
+// 1st tap: open a pair for this card (in a free slot, or the oldest one if all are in use).
+void openPair(const char* uid, unsigned long now) {
+  if (!uid[0]) return;
+  int slot = findPair(uid, now);
+  for (int i = 0; slot < 0 && i < MAX_PAIRS; i++) if (!pairs[i].uid[0]) slot = i;
+  if (slot < 0) {                       // all in use: reuse the oldest
+    slot = 0;
+    for (int i = 1; i < MAX_PAIRS; i++)
+      if (now - pairs[i].since > now - pairs[slot].since) slot = i;
+  }
+  strncpy(pairs[slot].uid, uid, sizeof(pairs[slot].uid) - 1);
+  pairs[slot].uid[sizeof(pairs[slot].uid) - 1] = '\0';
+  pairs[slot].since = now;
+}
+
+// This card's set is logged / dropped / not needed: its next tap is a fresh preview.
+void closePair(const char* uid) {
+  if (!uid[0]) return;
+  for (int i = 0; i < MAX_PAIRS; i++) if (strcmp(pairs[i].uid, uid) == 0) pairs[i].uid[0] = '\0';
+}
+
+// Seconds as "m:ss" (95 -> "1:35"), or "-" if unknown. out needs room for 8 chars.
+void fmtDuration(long s, char* out) {
+  if (s < 0) { strcpy(out, "-"); return; }
+  unsigned int minutes = (unsigned int)(s / 60) % 100;   // pairs last 10 min, so this never wraps
+  unsigned int secs = (unsigned int)(s % 60);
+  snprintf(out, 8, "%u:%02u", minutes, secs);
+}
 
 int maxForKind(char kind) {
   if (kind == 's') return MAX_REPS;
@@ -317,11 +366,12 @@ String loadPlan(String msg) {
     userName[sizeof(userName) - 1] = '\0';
     noPlan = !done;
     allDone = done;
-    pairUid[0] = '\0';                             // nothing to log, so no 2nd tap is pending
+    closePair(lastUid);                            // nothing to log, so no 2nd tap is pending
     state = S_UNKNOWN; unknownSince = millis(); dirty = true;
     return "ok";
   }
   if (!msg.startsWith("OK;")) {                    // "UNKNOWN" or garbled
+    if (msg.startsWith("UNKNOWN")) closePair(lastUid);   // unregistered card: nothing to log
     state = S_UNKNOWN; unknownSince = millis(); dirty = true;
     return msg.startsWith("UNKNOWN") ? "ok" : "bad";
   }
@@ -363,7 +413,7 @@ String loadPlan(String msg) {
       userName[sizeof(userName) - 1] = '\0';
       allDone = true;
     }
-    pairUid[0] = '\0';
+    closePair(lastUid);
     state = S_UNKNOWN; unknownSince = millis(); dirty = true;
     return anyValid ? "ok" : "empty";
   }
@@ -382,12 +432,13 @@ String loadPlan(String msg) {
 }
 
 // Send the workout to the Linux side, which POSTs it and answers with save_result.
-// One string: "UID;name;dosageId:set:value,..."
+// One string: "UID;name;dosageId:set:value:seconds,..." (seconds = setSeconds, -1 = unknown)
 void sendSave() {
   String msg = String(lastUid) + ";" + userName + ";";
   for (int i = 0; i < numSteps; i++) {
     if (i) msg += ",";
     msg += dosageId[i]; msg += ":"; msg += setNo[i]; msg += ":"; msg += actual[i];
+    msg += ":"; msg += setSeconds;
   }
   state = S_SAVING;
   savingSince = millis();
@@ -420,7 +471,7 @@ void goToScan() {
 }
 
 // Finish the preview: the patient has seen the set, go back to idle so they can do it.
-// The open "pair" (pairUid / pairSince) is kept, so the next tap of this card enters input.
+// This card's open pair is kept, so its next tap enters input (other cards can tap in between).
 void endPreview() {
   Monitor.println("Preview done - back to idle. Tap again to log this set.");
   goToScan();
@@ -483,17 +534,18 @@ bool checkCard() {
 
   // Decide which tap this is: the 2nd tap of a pair (enter reps) if the SAME card was
   // previewed within the last 10 minutes; otherwise it's a 1st tap (preview).
+  // Other cards may have tapped in between: each card has its own open pair.
   unsigned long now = millis();
-  inputTap = (pairUid[0] != '\0'
-              && strcmp(pairUid, lastUid) == 0
-              && now - pairSince <= PAIR_WINDOW_MS);
+  int pair = findPair(lastUid, now);
+  inputTap = pair >= 0;
   if (inputTap) {
-    Monitor.println("Second tap within window - input mode.");
+    setSeconds = (long)((now - pairs[pair].since) / 1000UL);   // set time: 1st tap -> this 2nd tap
+    Monitor.print("Second tap within window - input mode. Set took ");
+    Monitor.print(setSeconds);
+    Monitor.println(" s.");
   } else {
-    // Start a fresh pair: remember this card so the next tap enters input.
-    strncpy(pairUid, lastUid, sizeof(pairUid) - 1);
-    pairUid[sizeof(pairUid) - 1] = '\0';
-    pairSince = now;
+    openPair(lastUid, now);     // remember this card so its next tap enters input
+    setSeconds = -1;
     Monitor.println("First tap - preview mode.");
   }
 
@@ -614,6 +666,8 @@ bool i2cFound(uint8_t addr) {
 
 void drawOLED1() {
   if (!oled1Ok) return;
+  char setTime[8];
+  fmtDuration(setSeconds, setTime);
   oled1.firstPage();
   do {
     oled1.setFont(u8g2_font_7x13B_tr);
@@ -661,11 +715,18 @@ void drawOLED1() {
           oled1.setFont(u8g2_font_6x10_tr);
           oled1.drawStr(0, 36, "B1 = done.");
           oled1.drawStr(0, 48, "Turn knob = skip");
+          if (setSeconds >= 0) { oled1.drawStr(0, 62, "Set time"); oled1.drawStr(54, 62, setTime); }
         } else {
           oled1.drawStr(0, 14, exKind[idx] == 'c' ? "TARGET MINUTES" : "TARGET REPS");
           oled1.setFont(u8g2_font_logisoso32_tn);
           oled1.setCursor(0, 58);
           oled1.print(target[idx]);
+          if (setSeconds >= 0) {          // right-hand side: how long the set took
+            oled1.setFont(u8g2_font_6x10_tr);
+            oled1.drawStr(76, 36, "SET TIME");
+            oled1.setFont(u8g2_font_7x13B_tr);
+            oled1.drawStr(76, 54, setTime);
+          }
         }
         break;
       case S_SAVING:
@@ -682,6 +743,10 @@ void drawOLED1() {
         oled1.setFont(u8g2_font_6x10_tr);
         oled1.drawStr(0, 50, saveResult == SAVE_OK ? userName
                              : saveResult == SAVE_GUEST ? "Guest session" : "Server was offline");
+        if (saveResult == SAVE_OK && setSeconds >= 0) {
+          oled1.drawStr(0, 62, "Set time");
+          oled1.drawStr(54, 62, setTime);
+        }
         break;
     }
   } while (oled1.nextPage());
@@ -771,7 +836,10 @@ void printSummary() {
     Monitor.print(": ");
     Monitor.print(actual[i]);
     Monitor.print("/");
-    Monitor.println(target[i]);
+    Monitor.print(target[i]);
+    Monitor.print("  set time ");
+    Monitor.print(setSeconds);
+    Monitor.println(" s");
   }
   Monitor.print("Goals met: ");
   Monitor.print(targetsMet());
@@ -842,7 +910,7 @@ void loop() {
       if (checkCard()) dirty = true;
       // Guest (no card): B1 starts a preview. There's no card to re-tap, so from the
       // guest preview B1 moves on to input (see S_PREVIEW below).
-      else if (p1) { lastUid[0] = '\0'; inputTap = false; pairUid[0] = '\0';
+      else if (p1) { lastUid[0] = '\0'; inputTap = false; setSeconds = -1;   // other cards' pairs stay open
                      startSession("Guest", defaultTarget, false); }
       break;
 
@@ -890,7 +958,7 @@ void loop() {
 
     case S_SAVE_FAILED:
       if (p1) { sendSave(); dirty = true; }                // retry (the server ignores duplicates)
-      else if (p2) { Monitor.println("Workout discarded."); pairUid[0] = '\0'; goToScan(); dirty = true; }
+      else if (p2) { Monitor.println("Workout discarded."); closePair(lastUid); goToScan(); dirty = true; }
       break;
 
     case S_DONE:
@@ -915,12 +983,12 @@ void loop() {
         }
       }
       if (p1) {                                            // save this set
-        pairUid[0] = '\0';                                 // pair is done; next tap is a fresh preview
+        closePair(lastUid);                                // pair is done; next tap is a fresh preview
         confirmInput();
         dirty = true;
       } else if (now - inputSince > INPUT_IDLE_MS) {       // 30 s without touching the knob or B1: idle, nothing saved
         Monitor.println("Input timed out - not saved.");
-        pairUid[0] = '\0';
+        closePair(lastUid);
         goToScan();
         dirty = true;
       }

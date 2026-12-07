@@ -9,6 +9,11 @@
   {{ d.strftime("%a %b") }} {{ d.day }}
 {%- endmacro %}
 
+{# seconds -> "m:ss" (e.g. 95 -> 1:35), or a dash if the set has no time #}
+{% macro duration(seconds) -%}
+  {{ "%d:%02d" % (seconds // 60, seconds % 60) if seconds is not none else "–" }}
+{%- endmacro %}
+
 {% block content %}
 <a class="back" href="{{ url_for('site.patient_list') }}">&larr; All patients</a>
 
@@ -124,7 +129,7 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Time</th><th>Exercise</th><th class="n">Set</th><th class="n">Reps</th><th class="n">Load (lb)</th><th class="n">Minutes</th></tr>
+                <tr><th>Time</th><th>Exercise</th><th class="n">Set</th><th class="n">Reps</th><th class="n">Load (lb)</th><th class="n">Minutes</th><th class="n" title="Time from the first tap (see the set) to the second tap (log it)">Set time</th></tr>
               </thead>
               <tbody>
                 {% for log in logs %}
@@ -135,6 +140,7 @@
                   <td class="n">{{ log.reps if log.reps is not none else "–" }}</td>
                   <td class="n">{{ num(log.load_lb) or "–" }}</td>
                   <td class="n">{{ log.minutes if log.minutes is not none else "–" }}</td>
+                  <td class="n">{{ duration(log.elapsed_s) }}</td>
                 </tr>
                 {% endfor %}
               </tbody>
@@ -159,7 +165,7 @@
       {% if sessions %}
       <ul class="session-list">
         {% for s in sessions %}
-        {% set status = session_status.get(s.date) %}
+        {% set status = session_status.get(s.session_id) %}
         <li>
           <span>{% if s.date %}{{ short_date(s.date) }}{% else %}No date{% endif %}</span>
           {% if status %}<span class="status status-{{ status }}">{{ status }}</span>{% endif %}

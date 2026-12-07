@@ -29,6 +29,15 @@ from database import models  # noqa: E402,F401  (registers the tables)
 # Create database tables
 with app.app_context():
     db.create_all()
+    # create_all only makes missing tables, so add columns that came later to older databases.
+    for table, column, sql_type in (
+        ("sessions", "created_at", "DATETIME"),
+        ("exercise_logs", "elapsed_s", "INTEGER"),
+    ):
+        columns = {row[1] for row in db.session.execute(db.text(f"PRAGMA table_info({table})"))}
+        if column not in columns:
+            db.session.execute(db.text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
+            db.session.commit()
 
 # Staff website pages + station API (website/)
 from website.routes import site  # noqa: E402

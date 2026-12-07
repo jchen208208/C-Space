@@ -59,9 +59,9 @@ def plan_message(plan):
     """Server plan -> "OK;name;exercise|kind|dosage_id|first_set|sets|target;..." for the sketch.
     kind: s = strength (target = reps), c = cardio (target = minutes), m = mobility (target = 1).
     Only exercises still due in the current round are sent, so the first item is always the next
-    set due. Once the whole plan is done, the server starts a new round (the patient can do the
-    plan more than once a day) and first_set keeps counting up: 3, 4, ... for a 2-set exercise.
-    "ALLDONE;name" (only from a server without rounds) means everything is finished for today.
+    set due. The patient can do the plan once per session booked for today (once if none is
+    booked): each new round's first_set keeps counting up, 3, 4, ... for a 2-set exercise.
+    "ALLDONE;name" means nothing is due: every booked session today is done.
     The plan is cut off (between exercises) at MAX_STEPS sets."""
     name = _clean(plan["first_name"] or "Hi")
     if not plan["exercises"]:
@@ -105,12 +105,16 @@ def card_tap(uid: str):
 # ---------- confirm: save ----------
 
 def workout_body(msg):
-    """Sketch message "UID;name;dosage_id:set:value,..." -> (uid, name, JSON body for /api/workout)."""
+    """Sketch message "UID;name;dosage_id:set:value[:seconds],..." -> (uid, name, JSON body for
+    /api/workout). seconds = how long the set took (1st tap to 2nd tap); -1 or left out = unknown."""
     uid, name, entries = msg.split(";", 2)
     sets = []
     for entry in filter(None, entries.split(",")):
-        dosage_id, set_number, value = (int(x) for x in entry.split(":"))
-        sets.append({"dosage_id": dosage_id, "set": set_number, "value": value})
+        fields = [int(x) for x in entry.split(":")]
+        item = {"dosage_id": fields[0], "set": fields[1], "value": fields[2]}
+        if len(fields) > 3 and fields[3] >= 0:
+            item["seconds"] = fields[3]
+        sets.append(item)
     return uid, name, {"card": uid, "sets": sets}
 
 
@@ -127,7 +131,7 @@ def _save(msg: str):
     try:
         uid, name, body = workout_body(msg)
         reply = _request("/api/workout", body, timeout=5)
-        print(f"Saved {name} ({uid}): {reply}")
+        print(f"Saved {name} ({uid}): {body['sets']} -> {reply}")
         result = "OK"
     except urllib.error.HTTPError as e:   # the server answered, but said no
         result = "FAIL;" + _http_reason(e)
